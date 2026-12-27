@@ -1,0 +1,76 @@
+#!/bin/bash
+# LCFont build script: compile Sources/*.m into an arm64 dylib on macOS
+# using Xcode's clang. Output: dist/LCFont_v<VERSION>.dylib
+#
+# Note: do not add -rpath / a preset LC_RPATH. LiveContainer adds its own
+# when signing/injecting; a duplicate LC_RPATH makes dlopen fail.
+set -euo pipefail
+
+PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$PROJECT_DIR"
+mkdir -p dist logs
+
+VERSION="$(tr -d '[:space:]' < VERSION 2>/dev/null || true)"
+if [[ -z "$VERSION" ]]; then
+  echo "error: VERSION file is missing or empty" >&2
+  exit 2
+fi
+OUTPUT="dist/LCFont_v${VERSION}.dylib"
+
+build() {
+  local sdk_path
+  sdk_path="$(xcrun --sdk iphoneos --show-sdk-path)"
+  echo "SDK: ${sdk_path}"
+  echo "Version: ${VERSION}"
+  echo "Output: ${OUTPUT}"
+
+  shopt -s nullglob
+  local sources=(Sources/*.m)
+  shopt -u nullglob
+  if [[ ${#sources[@]} -eq 0 ]]; then
+    echo "error: no Objective-C sources found under Sources/" >&2
+    return 2
+  fi
+  echo "Sources: ${sources[*]}"
+
+  rm -f "$OUTPUT"
+  local clang_status=0
+  set -x
+  xcrun --sdk iphoneos clang \
+    -isysroot "$sdk_path" \
+    -arch arm64 \
+    -miphoneos-version-min=16.0 \
+    -fobjc-arc \
+    -fblocks \
+    -Oz \
+    -g0 \
+    -fvisibility=hidden \
+    -dynamiclib \
+    -install_name "@rpath/LCFont.dylib" \
+    -framework UIKit \
+    -framework Foundation \
+    -framework CoreText \
+    -framework CoreGraphics \
+    -I Sources \
+    "${sources[@]}" \
+    -o "$OUTPUT" || clang_status=$?
+  set +x
+  if [[ $clang_status -ne 0 || ! -f "$OUTPUT" ]]; then
+    echo "error: clang link failed (exit ${clang_status})" >&2
+    return 1
+  fi
+  strip -x "$OUTPUT"
+  ls -l dist/
+  echo "BUILD OK -> ${OUTPUT}"
+}
+
+set +e
+build 2>&1 | tee logs/build.log
+status=${PIPESTATUS[0]}
+set -e
+
+if [[ $status -ne 0 ]]; then
+  echo "----- build failed (exit ${status}), error lines -----" >&2
+  grep -E 'error:' logs/build.log | head -n 20 >&2 || true
+  exit "$status"
+fi
